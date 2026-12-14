@@ -1,0 +1,210 @@
+---
+name: academic-ppt-editor
+description: >-
+  围绕“学术 PPT 生成与编辑”完成从科研论文/材料到可讲、可核验、可编辑、可迭代演示稿的
+  全链路：提取研究问题/方法/结果/限制形成页级叙事主线，一页一个主张并挂论文图/表/公式/
+  章节/页码证据，按给定模板占位符生成可编辑演示文件与讲解备注，并支持按指令局部编辑
+  （压缩/扩写/换受众/换语言）、图表插入（区分引用原图与重绘）、多轮版本迭代与逐页 diff、
+  回退，输出渲染预览与 result.json（含 sources/change_records/uncertainty/verification）。
+  触发：学术PPT、论文转PPT、学术汇报、组会/答辩/开题/基金幻灯片、演示稿生成与编辑、
+  slides、deck、presentation、按指示改PPT、压缩/扩写/换受众/换语言、图表插入、版本
+  迭代、逐页diff、回退、模板排版。不触发：纯数据分析/清洗、纯写作润色、无论文输入的
+  图片生成、PPT 软件本身开发。
+---
+
+# 学术 PPT 生成与编辑
+
+把科研材料组织成**结构清楚、证据可追溯、可编辑并符合模板**的演示稿，并支持**按指令
+局部编辑、图表插入、多轮迭代与回退**。论文是连续叙述，PPT 是离散页：一页一个主张，
+主张背后挂论文某张图/表/某段结论，还要在模板里排得下、讲得通、打开能放映、改得动、
+改坏能回退。
+
+先完整阅读本文件，再按需读 `references/` 下 `narrative-mapping.md`、`evidence-rules.md`、
+`template-rules.md`、`speaker-notes.md`、`edit-rules.md`、`version-rules.md`、
+`slide-plan-schema.md`、`result-contract.md`、`ppt-checklist.md`。
+
+## 目标与纪律（先读，再动手）
+
+交付**真实可打开、可编辑、可复核、可回退**的 deck，而不是「看起来像 PPT 的段落搬运」。
+核心纪律：
+
+1. **逐条读输入与输出契约。** 读 `/input/case.json`、`/input/task.md`（路径以运行环境
+   为准）、`environment/resources.yaml`（提供时）以及实际论文 PDF 与模板 PPTX。提取
+   `case_id`、`output_contract`、`audience/time/max_slides` 约束、论文路径与模板路径。
+   实际文件是唯一事实依据。
+2. **尽早落盘。** 原输入只读；工作放 `/app/work`，最终产物放 `/app/output`。第一步
+   `run_all.py start` 写 `result.json` 骨架（partial），之后每形成可用产物就更新。
+3. **脚本做机械事，判断留给模型。** 脚本负责 PDF 抽取、模板解析、deck 生成/编辑/diff/
+   版本/渲染/契约检查；模型负责叙事主线、页级主张、证据映射、备注、编辑指令、契约回填。
+4. **继承模板而非重造。** 写占位符只写 `<p:ph type/idx>`，几何字号继承版式；复制模板
+   zip 逐字节保留母版/版式/主题。
+5. **局部编辑不动母版。** 编辑只改指定页（及备注），输出到新文件，上一版保留可 diff/回退。
+6. **保真与诚实。** 数字、单位、方法名、结论方向逐字保真；图/表编号用论文原始编号；异常
+   分别说明，不编造。
+
+## 快速流程（900 秒 / 64 次模型请求）
+
+> `SKILL_DIR` 为本技能目录（平台通常为 `/skills/weekly-skill`）。命令用绝对路径，用
+> `python3`；脚本**只用 Python 标准库**，不依赖 python-pptx/pip。
+
+```bash
+SKILL_DIR=/skills/weekly-skill
+python3 "$SKILL_DIR/scripts/run_all.py" start \
+    --root /input --work /app/work --out /app/output
+```
+
+随后按顺序执行：
+
+| 步 | 动作 | 命令/位置 |
+|---|---|---|
+| 2 | 抽取论文文本（页面锚定）：`run_all.py extract`；脚本报 `needs_pdf_text_tool` 时改用 `pdf-text-tool` 抽文本到 `/app/work/paper.txt` 再 `pdf_extract.py --text-file ...`；扫描/图片公式页用 `pdf-render-tool` + `ocr-tool` | 见下 |
+| 3 | 解析模板：`run_all.py inspect-template` → `work/template.json` | 见下 |
+| 4 | 读 `work/paper_digest.md` + `work/template.json` + `work/brief.md`，按 `narrative-mapping.md` 设计页序与主张，写 `work/slideplan.json`（schema 见 `slide-plan-schema.md`） | 直接读文件后写 |
+| 5 | 生成 deck：`run_all.py build`（插入论文图时 `--images-dir /app/work/figures`）；`version.py save --label "v1 generate"` | 见下 |
+| 6 | 按 case 的编辑要求（若有）写 `work/editplan.json`，`run_all.py edit` → `deck-edited.pptx`，`run_all.py diff` → `deck-diff.json`；确认后 `version.py save` 回 `deck.pptx` | 见 `edit-rules.md` |
+| 7 | 渲染预览：`run_all.py render`；脚本报 `needs_office_renderer` 时用 `office-renderer` 转 PDF 并把 PNG 放 `/app/output/previews/` | 见下 |
+| 8 | 写 `output/evidence_map.json` 并回填契约字段（`deck`/`slides`/`evidence_map`/`deck_diff`…写进 `result.json` 顶层或 `contract_answers`） | 直接读文件后编辑 |
+| 9 | 按 `ppt-checklist.md` 自查；`run_all.py finalize` 跑结构校验 + 契约检查 | 见下 |
+
+**时间不够时的降级顺序**：先保 `deck.pptx + evidence_map.json + 契约字段`，再补渲染
+预览，再补逐条溯源与版本/diff 记录。任何情况不留空字段而不说明。
+
+## 输入识别与边界
+
+1. **材料**：`case.json` 字段名不固定（`paper`/`pdf`/`template`/`deck`/`materials`/
+   `files`/`audience`/`max_slides`…）。`start` 不依赖字段名，直接遍历 `/input` 找 `.pdf`
+   （论文）、`.pptx/.potx`（模板或起始 deck）、`case.json` 与 `task.md`。找不到论文则
+   `status=unable` 并说明缺什么。
+2. **输出契约**：`output_contract` 可能是 dict、list 或 `{"fields": [...]}`（见
+   `result-contract.md`）。契约字段先按别名表回填，未覆盖字段进 `contract_answers`，
+   仍缺进 `contract_coverage.missing`。
+3. **编辑 vs 生成**：case 若给的是**已有 deck 要编辑/适配**，则 `start` 后跳过 build，
+   直接对起始 deck 跑 `edit`（保留其母版/主题）；若给的是**模板 + 论文**，则 build 生成。
+   以 case 与材料为准。
+4. **边界**：只负责「论文内容如何变成可讲、可核验、可编辑、可迭代的学术 PPT」；不负责
+   论文精读结论生成、科研绘图算法本身、学术写作润色、PPT 软件开发。
+
+## 工程与工具链（脚本命令）
+
+```bash
+# 抽取论文（页面锚定文本 + 图/表/公式编号检测）
+python3 /skills/weekly-skill/scripts/pdf_extract.py --pdf /input/paper.pdf --out-dir /app/work
+
+# 解析模板版式与占位符
+python3 /skills/weekly-skill/scripts/run_all.py inspect-template --root /input --work /app/work
+
+# 生成 deck（slideplan.json -> deck.pptx）
+python3 /skills/weekly-skill/scripts/build_pptx.py \
+    --template /input/template.pptx --plan /app/work/slideplan.json \
+    --out /app/output/deck.pptx --images-dir /app/work/figures
+
+# 局部编辑（editplan.json -> deck-edited.pptx，不动母版）
+python3 /skills/weekly-skill/scripts/edit_deck.py \
+    --deck /app/output/deck.pptx --plan /app/work/editplan.json \
+    --out /app/output/deck-edited.pptx
+
+# 逐页 diff（生成 deck-diff.json）
+python3 /skills/weekly-skill/scripts/diff_deck.py \
+    --before /app/output/deck.pptx --after /app/output/deck-edited.pptx \
+    --out /app/output/deck-diff.json
+
+# 版本快照 / 列表 / 回退
+python3 /skills/weekly-skill/scripts/version.py save --deck /app/output/deck.pptx --work /app/work --label "v2 edited"
+python3 /skills/weekly-skill/scripts/version.py list --work /app/work
+python3 /skills/weekly-skill/scripts/version.py rollback --to 1 --work /app/work --out /app/output/deck.pptx
+
+# 渲染预览（soffice -> PDF -> PNG；无 soffice 则返回 needs_office_renderer）
+python3 /skills/weekly-skill/scripts/render.py --deck /app/output/deck.pptx --out-dir /app/output/previews
+
+# 结构自检 + 契约检查
+python3 /skills/weekly-skill/scripts/validate_pptx.py /app/output/deck.pptx
+python3 /skills/weekly-skill/scripts/check_result_contract.py \
+    --case /input/case.json --result /app/output/result.json --check-files
+```
+
+脚本职责与边界：
+
+- `pptx_lib.py`：纯标准库 OOXML 读写。复制模板 zip 保留母版/版式/主题；占位符只写
+  `<p:ph type/idx>` 继承几何字号；自动注册 Content_Types/rels/sldIdLst/notesSlides/media；
+  提供 `read_deck/write_deck/set_shape_lines/find_replace_slide` 供编辑与 diff 复用。
+- `edit_deck.py`：只改指定页（及备注），输出新文件，逐条返回 `changes`；占位符不存在/
+  页越界/无匹配都如实报告。
+- `diff_deck.py`：逐页对比文本与备注，输出 `added/removed/notes_changed`。
+- `version.py`：`save/list/rollback`，版本快照 + changelog。
+- `validate_pptx.py` / `check_result_contract.py`：结构自检与契约核对，不证明科学质量。
+
+脚本不能替代科学判断：必须读 `paper_digest.md` 与 `template.json` 核对每页主张是否被
+证据支持、编号是否对得上、数字是否逐字一致；编辑后核对 diff 是否符合意图。
+
+## 运行时工具（按需调用）
+
+- `pdf-text-tool` / `pdf-render-tool` / `ocr-tool`：无文本层/扫描件/公式为图片时兜底。
+- `office-renderer`：无本地 soffice 时渲染 PDF/PNG。
+- `font-discovery`：字体缺失崩版时查可用字体降级。
+- `browser-automation`：需要在线打开核对渲染时用。
+- `latex-compiler`：公式重排（仅当需要且授权）。
+
+## 讲解备注与证据映射
+
+- 备注写「过渡 + 强调 + 条件/限制 + 备问指向」，不重复页面文字（`speaker-notes.md`）。
+- 每页 `evidence` 至少一条，`ref` 用原始编号，`verbatim` 从摘要复制，`insertion` 标
+  `cited_original / redrawn_from_data / text_only`（`evidence-rules.md`）。
+
+## 验证与最终交付
+
+1. **主线核验**：页序是问题→做法→证据→结论；一页一个 claim；页数 ≤ 上限。
+2. **保真核验**：数字/单位/方法名/结论方向逐字一致；编号对齐；示意图/他人结果已标注。
+3. **模板核验**：占位符继承版式、未覆盖母版/配色、无溢出。
+4. **编辑核验**：diff 符合意图；只改了目标页；上一版可回退；change_records 与 diff 一致。
+5. **渲染核验**：`validate_pptx.py` 通过；有真实 PDF/PNG 预览；换机不崩版。
+6. **契约核验**：`check_result_contract.py` 通过；缺失字段在 `contract_coverage.missing`。
+7. 只有全部核验后才标 `success`；不得编造数字、版本、日志、哈希、运行结果或已完成的检查。
+
+## 异常处理（Failure modes）
+
+| 症状 | 动作 |
+|---|---|
+| 论文 PDF 找不到 | `status=unable`，写明缺什么，不猜路径不补造 |
+| PDF 无文本层/加密/扫描件 | `pdf-text-tool`/`pdf-render-tool`/`ocr-tool`；仍失败则 `failed` 并保留原文件 |
+| 论文缺图 / 图为位图无法取数 | 页面只放引用，`evidence_map` 标 `unverified`，不生成占位图/凭空画曲线 |
+| 公式为图片且 OCR 失败 | 标 `uncertainty`，不编造公式 |
+| 模板无对应占位符 | 换版式或用 textbox 补并记录；不覆盖母版 |
+| 模板损坏/加密 | `status=unable`，写明缺什么，不重造模板 |
+| 编辑目标占位符不存在/页越界 | `edit_deck.py` 报错；核对 `template.json` 后重试 |
+| 编辑后结构异常/渲染崩版 | `version.py rollback` 回退上一版再修 |
+| 无 soffice/office-renderer | `success_with_warnings`/`partial`，deck 仍交付但预览缺失，写明 |
+| 字体缺失崩版 | `font-discovery` 找可用字体；不指定字体，渲染后记录 |
+| 页数超限 | 删减支撑细节进备注，不缩小字号硬塞 |
+| 时间/预算不足 | 保留已落盘 partial 产物，写清卡点与下一步 |
+| 契约字段缺失 | 在 `contract_answers`/`contract_coverage.missing` 说明，不留空 |
+
+连续两次同一策略失败后停止重复，改读原始文件/日志或请求人工方向。
+
+## 最小示意调用
+
+`assets/demo/` 是合成输入：一段虚构论文文本、示例 `case.json`、示例 `slideplan.json`
+与示例 `editplan.json`（明确标注虚构），不是正式案例答案。
+
+```bash
+python3 /skills/weekly-skill/scripts/pdf_extract.py \
+    --text-file /skills/weekly-skill/assets/demo/paper.txt --out-dir /tmp/demo
+python3 /skills/weekly-skill/scripts/build_pptx.py \
+    --template /path/to/any/template.pptx \
+    --plan /skills/weekly-skill/assets/demo/slideplan.example.json --out /tmp/demo/demo.pptx
+python3 /skills/weekly-skill/scripts/edit_deck.py \
+    --deck /tmp/demo/demo.pptx --plan /skills/weekly-skill/assets/demo/editplan.example.json \
+    --out /tmp/demo/demo-edited.pptx
+python3 /skills/weekly-skill/scripts/diff_deck.py \
+    --before /tmp/demo/demo.pptx --after /tmp/demo/demo-edited.pptx --out /tmp/demo/demo-diff.json
+```
+
+示意输出须标明为示例，不得冒充正式案例结果。
+
+## 预算与节奏（900 秒 / 64 次模型请求）
+
+- 1 次读契约 + 1 次 `start` + 1 次 `extract` + 1 次 `inspect-template`，1 次读摘要与模板、
+  1 次写 slideplan、1 次 `build`，需要编辑时再加 1 次写 editplan + 1 次 `edit` + 1 次 `diff`，
+  1 次 `render`，1 次写 evidence_map 并回填，1 次 `finalize`；其余留给核对与修复。
+- 脚本一次性产出 deck/编辑/预览/diff；模型请求主要用于读任务、设计页序、写编辑指令、
+  核对证据与回填契约字段。
+- 先落盘 partial，再增量完善；不在 900 秒内追求额外装饰。
