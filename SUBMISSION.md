@@ -59,6 +59,10 @@
 - *逐页 diff 与版本记录*：`deck-diff.json` 记录每页增删与备注变化；`version.py` 快照 +
   changelog + rollback，说清交付版。
 - *导出校验*：`validate_pptx.py` 结构自检 + 渲染预览，换机不崩版。
+- *可核验性（逐页记录 + 质量门禁）*：`inspect_deck.py` 自动产出每页 `page_records`（版式/
+  占位符/图/备注/偏差）与 `template_inheritance`（母版/版式/主题字体配色），写进 `result.json`
+  供逐页复核；`check_plan.py` 在 build 前门禁 slideplan 完整性（claim/evidence/备注/页数），
+  `finalize` 自动跑「check-plan + assemble + 结构 + 契约」四重核验，不依赖模型手写 result.json。
 
 **公平对照方式**：同输入、同模板、同版本下，比较基础 Agent 与加载本 Skill 的结果，从
 页级正确性、主线清晰度、版面合规、编辑可复核性量化（数字保真率、编号对齐率、结构校验

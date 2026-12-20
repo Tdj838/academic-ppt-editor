@@ -62,8 +62,8 @@ python3 "$SKILL_DIR/scripts/run_all.py" start \
 | 4 | 读 `work/paper_digest.md` + `work/template.json` + `work/brief.md`，按 `narrative-mapping.md` 设计页序与主张，写 `work/slideplan.json`（schema 见 `slide-plan-schema.md`） | 直接读文件后写 |
 | 5 | 生成 deck：`run_all.py build`（插入论文图时 `--images-dir /app/work/figures`）；`version.py save --label "v1 generate"` | 见下 |
 | 6 | 按 case 的编辑要求（若有）写 `work/editplan.json`，`run_all.py edit` → `deck-edited.pptx`，`run_all.py diff` → `deck-diff.json`；确认后 `version.py save` 回 `deck.pptx` | 见 `edit-rules.md` |
-| 7 | 渲染预览：`run_all.py render`；脚本报 `needs_office_renderer` 时用 `office-renderer` 转 PDF 并把 PNG 放 `/app/output/previews/` | 见下 |
-| 8 | 写 `output/evidence_map.json` 并回填契约字段（`deck`/`slides`/`evidence_map`/`deck_diff`…写进 `result.json` 顶层或 `contract_answers`） | 直接读文件后编辑 |
+| 7 | **渲染预览（必做，不可跳过）**：`run_all.py render` 产出 `previews/deck.pdf` 与每页 PNG；报 `needs_office_renderer` 时**必须调用环境的 `office-renderer` 工具**转 PDF、再转每页 PNG 放到 `/app/output/previews/`；无预览则 `status` 必须降级并在 `uncertainty` 说明 | 见下 |
+| 8 | `run_all.py check-plan` 查 slideplan 完整性（claim/evidence/备注/页数），缺则补；`finalize` 自动组装 result.json（含逐页记录+模板继承） | 见下 |
 | 9 | 按 `ppt-checklist.md` 自查；`run_all.py finalize` 跑结构校验 + 契约检查 | 见下 |
 
 **时间不够时的降级顺序**：先保 `deck.pptx + evidence_map.json + 契约字段`，再补渲染
